@@ -1,0 +1,170 @@
+name: Yandex Rota Hava APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/main.yml']
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-34 build-tools;34.0.0
+      - name: Generate project
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          def put(p,s):
+              p=Path(p); p.parent.mkdir(parents=True,exist_ok=True); p.write_text(s,encoding='utf-8')
+          put('settings.gradle.kts','''pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = "RotaHava"
+          include(":app")''')
+          put('build.gradle.kts','''plugins { id("com.android.application") version "8.5.2" apply false; id("org.jetbrains.kotlin.android") version "1.9.24" apply false }''')
+          put('app/build.gradle.kts','''plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+          android { namespace = "com.androleve.rotahava"; compileSdk = 34
+          defaultConfig { applicationId = "com.androleve.rotahava"; minSdk = 26; targetSdk = 34; versionCode = 2; versionName = "2.0" }
+          compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+          kotlinOptions { jvmTarget = "17" } }
+          dependencies { testImplementation("junit:junit:4.13.2") }''')
+          put('app/src/main/AndroidManifest.xml','''<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/><uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/><uses-permission android:name="android.permission.POST_NOTIFICATIONS"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
+          <application android:label="Rota Hava" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false">
+          <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter><intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="text/plain"/></intent-filter></activity>
+          <service android:name=".Monitor" android:exported="false" android:foregroundServiceType="location"/>
+          </application></manifest>''')
+          put('app/src/main/java/com/androleve/rotahava/MainActivity.kt','''package com.androleve.rotahava
+          import android.Manifest
+          import android.app.*
+          import android.content.*
+          import android.content.pm.PackageManager
+          import android.os.*
+          import android.net.Uri
+          import android.widget.*
+          import android.graphics.Color
+          class MainActivity: Activity() {
+            override fun onCreate(b: Bundle?) { super.onCreate(b)
+              val prefs=getSharedPreferences("settings",0)
+              val root=LinearLayout(this).apply { orientation=1; setPadding(24,24,24,24); setBackgroundColor(Color.rgb(18,20,23)) }
+              val scroll=ScrollView(this); scroll.addView(root); setContentView(scroll)
+              fun label(s:String){root.addView(TextView(this).apply{text=s;textSize=18f;setTextColor(Color.WHITE);setPadding(0,12,0,12)})}
+              fun field(h:String,k:String)=EditText(this).apply{hint=h;setText(prefs.getString(k,""));root.addView(this)}
+              fun button(s:String,f:()->Unit){root.addView(Button(this).apply{text=s;setOnClickListener{f()}})}
+              label("ROTA HAVA • Yandex hava asistanı")
+              label("API anahtarınızı ve rota üzerindeki noktaları girin. Her satır: enlem,boylam. Noktaları seyahat sırasına göre yazın.")
+              val key=field("Yandex Weather API anahtarı","key"); key.inputType=129
+              val route=field("41.01,28.97\\n40.99,29.12","route"); route.minLines=4
+              val shared=field("Yandex Maps rota bağlantısı", "shared")
+              if(intent.action==Intent.ACTION_SEND) shared.setText(intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty())
+              button("Paylaşılan rotayı aktar"){
+                val points=SharedRoute.parse(shared.text.toString())
+                if(points.size<2) Toast.makeText(this,"Bağlantıda açık başlangıç ve varış koordinatları bulunamadı. Kısa bağlantılar desteklenmiyor.",1).show()
+                else {route.setText(points.joinToString("\\n"){ "${it.first},${it.second}" });prefs.edit().putString("route",route.text.toString()).apply()}
+              }
+              label("Aktarılan noktalar gerçek yol geometrisi değildir. Yandex Maps içindeki rota değişiklikleri otomatik okunamaz.")
+              button("MGM resmi meteorolojik uyarıları"){startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.mgm.gov.tr/")))}
+              button("AFAD resmi duyuruları"){startActivity(Intent(Intent.ACTION_VIEW,Uri.parse("https://www.afad.gov.tr/")))}
+              label("Resmi uyarılar harici sayfada açılır; otomatik afet bildirimi değildir.")
+              label("Konum ve rota noktaları yaklaşık 15 dakikada bir sorgulanır. Bu uygulama resmi afet uyarı sistemi değildir.")
+              button("İzinleri ver"){val p=mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION);if(Build.VERSION.SDK_INT>=33)p.add(Manifest.permission.POST_NOTIFICATIONS);requestPermissions(p.toTypedArray(),1)}
+              button("İzlemeyi başlat"){if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){Toast.makeText(this,"Hassas konum izni gerekli",1).show()}else if(key.text.isBlank()){Toast.makeText(this,"API anahtarı gerekli",1).show()}else{prefs.edit().putString("key",key.text.toString().trim()).putString("route",route.text.toString()).apply();startForegroundService(Intent(this,Monitor::class.java))}}
+              button("İzlemeyi durdur"){stopService(Intent(this,Monitor::class.java))}
+              button("Yandex Maps aç"){val dest=Route.parse(route.text.toString()).lastOrNull();val uri=if(dest==null) "https://yandex.com/maps/" else "https://yandex.com/maps/?rtext=~${dest.first},${dest.second}&rtt=auto";startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(uri)))}
+              val status=TextView(this).apply{setTextColor(Color.WHITE);textSize=18f};root.addView(status)
+              val handler=Handler(Looper.getMainLooper());val update=object:Runnable{override fun run(){if(isFinishing||isDestroyed)return;status.text=prefs.getString("status","Henüz veri yok");handler.postDelayed(this,2000)}};handler.post(update)
+            }
+          }''')
+          put('app/src/main/java/com/androleve/rotahava/Route.kt','''package com.androleve.rotahava
+          object Route {
+            fun parse(s:String)=s.lineSequence().mapNotNull{line->val p=line.split(",");val a=p.getOrNull(0)?.trim()?.toDoubleOrNull();val b=p.getOrNull(1)?.trim()?.toDoubleOrNull();if(a!=null&&b!=null&&a in -90.0..90.0&&b in -180.0..180.0) a to b else null}.toList()
+            fun warning(c:String):String=when { c.contains("thunder") -> "Gök gürültüsü / yıldırım riski"; c.contains("heavy-rain")||c.contains("showers") -> "Kuvvetli yağış; su birikmesi riski"; c.contains("rain") -> "Yağmur"; c.contains("snow")||c.contains("hail") -> "Kar / dolu"; else -> "Belirgin yağış uyarısı yok" }
+          }''')
+          put('app/src/main/java/com/androleve/rotahava/SharedRoute.kt','''package com.androleve.rotahava
+          import java.net.URI
+          import java.net.URLDecoder
+          object SharedRoute {
+            fun parse(text:String):List<Pair<Double,Double>> {
+              val link=text.split(Regex("\\\\s+")).firstOrNull{it.startsWith("https://")} ?: return emptyList()
+              return try {
+                val uri=URI(link); val host=uri.host.orEmpty().lowercase()
+                if(host !in setOf("yandex.com","yandex.ru","yandex.com.tr","maps.yandex.com","maps.yandex.ru","maps.yandex.com.tr")) return emptyList()
+                val raw=uri.rawQuery.orEmpty().split("&").firstOrNull{it.startsWith("rtext=")}?.substringAfter("=") ?: return emptyList()
+                Route.parse(URLDecoder.decode(raw,"UTF-8").replace("~","\\n"))
+              } catch(e:Exception){emptyList()}
+            }
+          }''')
+          put('app/src/main/java/com/androleve/rotahava/Monitor.kt','''package com.androleve.rotahava
+          import android.app.*
+          import android.content.*
+          import android.os.*
+          import android.location.*
+          import org.json.JSONObject
+          import java.net.URL
+          import javax.net.ssl.HttpsURLConnection
+          import java.util.concurrent.Executors
+          class Monitor:Service(),LocationListener {
+            private val worker=Executors.newSingleThreadScheduledExecutor()
+            @Volatile private var loc:Location?=null
+            private lateinit var lm:LocationManager
+            private var previous=""
+            override fun onBind(i:Intent?)=null
+            override fun onLocationChanged(l:Location){loc=l}
+            override fun onCreate(){super.onCreate();val nm=getSystemService(NotificationManager::class.java);nm.createNotificationChannel(NotificationChannel("monitor","Rota izleme",NotificationManager.IMPORTANCE_LOW));nm.createNotificationChannel(NotificationChannel("alerts","Hava uyarıları",NotificationManager.IMPORTANCE_HIGH));startForeground(1,note("monitor","Rota Hava","Konum bekleniyor"));lm=getSystemService(LocationManager::class.java);try{lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,10000L,100f,this);loc=lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)}catch(e:SecurityException){stopSelf();return};worker.scheduleWithFixedDelay({try{poll()}catch(e:Exception){publish("Hava verisi alınamadı: ${e.javaClass.simpleName}")}},0,15,java.util.concurrent.TimeUnit.MINUTES)}
+            private fun note(ch:String,title:String,body:String):Notification {val pi=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE);return Notification.Builder(this,ch).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(body).setStyle(Notification.BigTextStyle().bigText(body)).setContentIntent(pi).setOnlyAlertOnce(ch=="monitor").build()}
+            private fun publish(s:String){getSharedPreferences("settings",0).edit().putString("status",s).apply();getSystemService(NotificationManager::class.java).notify(1,note("monitor","Rota Hava",s))}
+            private fun poll(){val p=getSharedPreferences("settings",0);val key=p.getString("key","").orEmpty();val current=loc;val route=Route.parse(p.getString("route","").orEmpty());val nearest=if(current==null||route.isEmpty())0 else route.indices.minByOrNull{idx->val d=FloatArray(1);Location.distanceBetween(current.latitude,current.longitude,route[idx].first,route[idx].second,d);d[0]}?:0;val points=(listOfNotNull(current?.let{it.latitude to it.longitude})+route.drop(nearest).take(4)).distinct();if(points.isEmpty()){publish("GPS konumu bekleniyor");return};val results=mutableListOf<String>();val alerts=mutableListOf<String>();for((a,b) in points){try{val c=URL("https://api.weather.yandex.ru/v2/forecast?lat=$a&lon=$b&lang=tr_TR&limit=1&hours=false").openConnection() as HttpsURLConnection;c.connectTimeout=12000;c.readTimeout=12000;c.setRequestProperty("X-Yandex-Weather-Key",key);val fact=try{if(c.responseCode!=200)error("HTTP ${c.responseCode}");JSONObject(c.inputStream.bufferedReader().use{it.readText()}).getJSONObject("fact")}finally{c.disconnect()};val condition=fact.optString("condition");val warning=Route.warning(condition);val text="%.3f, %.3f: %s °C • %s".format(java.util.Locale.US,a,b,fact.optString("temp","?"),warning);results.add(text);if(condition.contains("rain")||condition.contains("thunder")||condition.contains("snow")||condition.contains("hail")||condition.contains("showers"))alerts.add(text)}catch(e:Exception){results.add("$a,$b: veri yok (${e.message})")}};publish(results.joinToString("\\n"));val msg=alerts.joinToString("\\n");if(msg.isNotEmpty()&&msg!=previous)getSystemService(NotificationManager::class.java).notify(2,note("alerts","Güzergâhta hava riski",msg));previous=msg}
+            override fun onDestroy(){worker.shutdownNow();if(::lm.isInitialized)lm.removeUpdates(this);super.onDestroy()}
+          }''')
+          put('app/src/test/java/com/androleve/rotahava/RouteTest.kt','''package com.androleve.rotahava
+          import org.junit.Test
+          import org.junit.Assert.*
+          class RouteTest { @Test fun parse(){assertEquals(1,Route.parse("41,29\\n999,0").size)}; @Test fun thunder(){assertTrue(Route.warning("thunderstorm").contains("yıldırım"))} }''')
+          put('app/src/test/java/com/androleve/rotahava/SharedRouteTest.kt','''package com.androleve.rotahava
+          import org.junit.Test
+          import org.junit.Assert.*
+          class SharedRouteTest {
+            @Test fun valid(){assertEquals(2,SharedRoute.parse("https://yandex.com/maps/?rtext=41%2C29~40%2C30").size)}
+            @Test fun foreign(){assertTrue(SharedRoute.parse("https://example.com/?rtext=41,29~40,30").isEmpty())}
+          }''')
+          for p in Path('app/src').rglob('*.xml'): ET.parse(p)
+          PY
+      - name: Test and build
+        run: |
+          gradle wrapper --gradle-version 8.7
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
+      - name: Sign release
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          else
+            KEYSTORE_PASSWORD=$(openssl rand -hex 16)
+            KEY_PASSWORD=$KEYSTORE_PASSWORD
+            KEY_ALIAS=release
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Rota Hava'
+          fi
+          export KEYSTORE_PASSWORD KEY_PASSWORD
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          mkdir -p dist
+          "$BT/zipalign" -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out dist/RotaHava-release.apk "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify --verbose dist/RotaHava-release.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/RotaHava-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RotaHava-APKs
+          path: dist/*.apk
